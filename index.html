@@ -2249,7 +2249,12 @@
                 // 1. 파일 업로드 시도
                 const { error: uploadError } = await supabaseClient.storage.from('resume_files').upload(path, file);
                 if (uploadError) {
-                    throw new Error('파일 업로드 실패 (Supabase Storage 권한을 확인하세요)');
+                    console.error('Supabase Storage upload error:', uploadError);
+                    const detail = [
+                        uploadError.statusCode ? `status ${uploadError.statusCode}` : '',
+                        uploadError.message || uploadError.error || String(uploadError)
+                    ].filter(Boolean).join(' - ');
+                    throw new Error(`파일 업로드 실패 (${detail})`);
                 }
                 
                 const { data } = supabaseClient.storage.from('resume_files').getPublicUrl(path);
