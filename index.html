@@ -472,6 +472,7 @@
                         <p id="file-upload-error" class="hidden mt-1 text-xs font-semibold text-red-600"></p>
                     </div>
                     <button type="submit" id="upload-submit-btn" class="w-full btn-eps py-4 rounded-md font-bold text-base" data-i18n="btn_submit_app">Submit Application</button>
+                    <p id="upload-status-text" class="hidden text-center text-sm font-semibold text-blue-700"></p>
                 </form>
             </div>
         </div>
@@ -752,6 +753,37 @@
                     <button type="submit" class="px-3 py-1.5 bg-indigo-600 text-white text-xs rounded font-bold">인증</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- 이력서 업로드 최종 실패 시 비상 이메일 접수 안내 모달 -->
+    <div id="upload-error-modal" class="hidden fixed inset-0 bg-black/60 flex justify-center items-center z-50 p-4">
+        <div class="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl space-y-4 border-t-4 border-red-600">
+            <div class="flex justify-between items-start">
+                <h3 class="text-lg font-extrabold text-red-700">⚠️ Upload Failed</h3>
+                <button type="button" onclick="closeUploadErrorModal()" class="text-gray-400 hover:text-gray-600 font-bold text-xl leading-none">&times;</button>
+            </div>
+            <p class="text-sm text-gray-800 leading-relaxed">
+                If the upload continues to fail, please send your resume file directly to our administrator email below:
+            </p>
+            <div class="bg-blue-50 border border-blue-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <span id="emergency-email-address" class="font-bold text-blue-900 text-sm break-all">lgkmanager3@gmail.com</span>
+                <button type="button" id="copy-emergency-email-btn" onclick="copyEmergencyEmail()" class="shrink-0 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold px-3.5 py-2 rounded-md shadow transition">
+                    📋 Copy Email
+                </button>
+            </div>
+            <p class="text-xs text-gray-600 leading-relaxed">
+                Please include your <strong>Country, EPS-TOPIK ID, Full Name, Agency, and Phone Number</strong> in the email along with your resume file.
+            </p>
+            <div id="upload-error-detail" class="bg-gray-100 border border-gray-200 rounded-md p-2.5 text-[11px] text-gray-600 break-words"></div>
+            <div class="flex justify-end gap-2 pt-1">
+                <a id="emergency-mailto-link" href="mailto:lgkmanager3@gmail.com?subject=EPS%20Resume%20Submission" class="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-md transition">
+                    📧 Open Email App
+                </a>
+                <button type="button" onclick="closeUploadErrorModal()" class="px-4 py-2 bg-gray-700 hover:bg-gray-800 text-white text-xs font-bold rounded-md transition">
+                    Close
+                </button>
+            </div>
         </div>
     </div>
 
@@ -2213,6 +2245,135 @@
             return true;
         }
 
+        function showUploadErrorModal(errorDetail, formMeta) {
+            const modal = document.getElementById('upload-error-modal');
+            const emailEl = document.getElementById('emergency-email-address');
+            const detailEl = document.getElementById('upload-error-detail');
+            const copyBtn = document.getElementById('copy-emergency-email-btn');
+            const mailtoLink = document.getElementById('emergency-mailto-link');
+
+            if (emailEl) emailEl.textContent = OFFICIAL_EMAIL;
+            if (copyBtn) copyBtn.textContent = '📋 Copy Email';
+            if (detailEl) {
+                detailEl.textContent = `Error detail: ${errorDetail || 'Network connection error'}`;
+            }
+            if (mailtoLink && formMeta) {
+                const subject = encodeURIComponent(`[EPS Resume] ${formMeta.country} - ${formMeta.fullName} (${formMeta.epsId})`);
+                const body = encodeURIComponent(
+                    `Country: ${formMeta.country}\nEPS-TOPIK ID: ${formMeta.epsId}\nFull Name: ${formMeta.fullName}\nAgency: ${formMeta.agency}\nPhone: ${formMeta.phone}\n\n(Please attach your resume file to this email.)`
+                );
+                mailtoLink.href = `mailto:${OFFICIAL_EMAIL}?subject=${subject}&body=${body}`;
+            }
+            if (modal) modal.classList.remove('hidden');
+        }
+
+        function closeUploadErrorModal() {
+            const modal = document.getElementById('upload-error-modal');
+            if (modal) modal.classList.add('hidden');
+        }
+
+        async function copyEmergencyEmail() {
+            const copyBtn = document.getElementById('copy-emergency-email-btn');
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(OFFICIAL_EMAIL);
+                } else {
+                    const tempInput = document.createElement('textarea');
+                    tempInput.value = OFFICIAL_EMAIL;
+                    tempInput.style.position = 'fixed';
+                    tempInput.style.opacity = '0';
+                    document.body.appendChild(tempInput);
+                    tempInput.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(tempInput);
+                }
+                if (copyBtn) {
+                    copyBtn.textContent = '✅ Copied!';
+                    setTimeout(() => { copyBtn.textContent = '📋 Copy Email'; }, 2000);
+                }
+            } catch (err) {
+                alert(`Email: ${OFFICIAL_EMAIL}`);
+            }
+        }
+
+        const MAX_UPLOAD_ATTEMPTS = 3;
+        const UPLOAD_RETRY_DELAY_MS = 2000;
+        const UPLOAD_TIMEOUT_MS = 45000;
+
+        async function uploadResumeViaProxyWithRetry(file, meta, onStatus) {
+            let lastError = null;
+
+            for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt++) {
+                if (onStatus) {
+                    onStatus(attempt === 1
+                        ? `Uploading resume... (${attempt}/${MAX_UPLOAD_ATTEMPTS})`
+                        : `Retrying upload... (${attempt}/${MAX_UPLOAD_ATTEMPTS})`
+                    );
+                }
+
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+
+                try {
+                    const response = await fetch('/api/upload', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': file.type || 'application/octet-stream',
+                            'X-Upload-Meta': encodeURIComponent(JSON.stringify(meta))
+                        },
+                        body: file,
+                        signal: controller.signal
+                    });
+
+                    clearTimeout(timeoutId);
+
+                    let result = null;
+                    const text = await response.text();
+                    try {
+                        result = text ? JSON.parse(text) : null;
+                    } catch {
+                        result = { error: text || response.statusText };
+                    }
+
+                    if (response.ok && result && result.success) {
+                        return result;
+                    }
+
+                    const errMsg = (result && result.error)
+                        ? result.error
+                        : `Server error (status ${response.status})`;
+                    const err = new Error(errMsg);
+                    err.statusCode = response.status;
+                    // Do not retry client-side validation errors (400 / 413)
+                    if (response.status === 400 || response.status === 413) {
+                        err.noRetry = true;
+                        throw err;
+                    }
+                    throw err;
+                } catch (err) {
+                    clearTimeout(timeoutId);
+                    lastError = (err && err.name === 'AbortError')
+                        ? new Error('Upload timed out due to slow network.')
+                        : err;
+
+                    if (lastError && lastError.noRetry) {
+                        throw lastError;
+                    }
+
+                    console.warn(`Upload attempt ${attempt}/${MAX_UPLOAD_ATTEMPTS} failed:`, lastError);
+
+                    if (attempt < MAX_UPLOAD_ATTEMPTS) {
+                        if (onStatus) {
+                            onStatus(`Network unstable. Retrying in 2 seconds... (${attempt + 1}/${MAX_UPLOAD_ATTEMPTS})`);
+                        }
+                        await new Promise(resolve => setTimeout(resolve, UPLOAD_RETRY_DELAY_MS));
+                    }
+                }
+            }
+
+            throw lastError || new Error('Upload failed after 3 attempts.');
+        }
+
         async function handleUpload(e) {
             e.preventDefault();
             if (!currentCountry) {
@@ -2222,7 +2383,11 @@
             }
 
             const submitBtn = document.getElementById('upload-submit-btn');
+            const statusTextEl = document.getElementById('upload-status-text');
+            const originalBtnText = submitBtn.textContent;
             submitBtn.disabled = true;
+
+            let formMeta = null;
 
             try {
                 const fileInput = document.getElementById('file-upload');
@@ -2238,63 +2403,49 @@
                 const phone = document.getElementById('phone').value.trim();
                 const password = document.getElementById('upload-password').value;
 
-                // 소속 에이전시(Agency)를 별도 스키마 변경 없이도 완벽히 보존하도록 결합 저장
-                const combinedPhoneWithAgency = agency ? `${phone} ||| ${agency}` : phone;
+                formMeta = {
+                    country: currentCountry,
+                    epsId,
+                    fullName,
+                    agency,
+                    phone,
+                    password,
+                    fileName: file.name,
+                    fileType: file.type || ''
+                };
 
-                const safeCountry = currentCountry.replace(/[^a-zA-Z0-9_-]/g, '');
-                const safeEpsId = epsId.replace(/[^a-zA-Z0-9_-]/g, '') || 'user';
-                const ext = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : 'pdf';
-                const path = `${safeCountry}_${safeEpsId}_${Date.now()}.${ext}`;
-                
-                // 1. 파일 업로드 시도
-                const { error: uploadError } = await supabaseClient.storage.from('resume_files').upload(path, file);
-                if (uploadError) {
-                    console.error('Supabase Storage upload error:', uploadError);
-                    const detail = [
-                        uploadError.statusCode ? `status ${uploadError.statusCode}` : '',
-                        uploadError.message || uploadError.error || String(uploadError)
-                    ].filter(Boolean).join(' - ');
-                    throw new Error(`파일 업로드 실패 (${detail})`);
-                }
-                
-                const { data } = supabaseClient.storage.from('resume_files').getPublicUrl(path);
-                
-                // 2. DB 테이블에 데이터 삽입 시도
-                let { error: insertError } = await supabaseClient.from('resumes').insert([{ 
-                    country: currentCountry, 
-                    eps_id: epsId, 
-                    full_name: fullName, 
-                    phone: combinedPhoneWithAgency, 
-                    password: password, 
-                    file_url: data.publicUrl 
-                }]);
+                await uploadResumeViaProxyWithRetry(file, formMeta, (statusMsg) => {
+                    submitBtn.textContent = statusMsg;
+                    if (statusTextEl) {
+                        statusTextEl.textContent = statusMsg;
+                        statusTextEl.classList.remove('hidden');
+                    }
+                });
 
-                if (insertError && insertError.message && insertError.message.includes('country')) {
-                    const retry = await supabaseClient.from('resumes').insert([{ 
-                        eps_id: `[${currentCountry}] ${epsId}`, 
-                        full_name: fullName, 
-                        phone: combinedPhoneWithAgency, 
-                        password: password, 
-                        file_url: data.publicUrl 
-                    }]);
-                    insertError = retry.error;
-                }
-                
-                if (insertError) {
-                    throw new Error('데이터베이스 저장 실패: ' + insertError.message);
-                }
-                
-                alert('제출이 완벽하게 완료되었습니다!'); 
+                alert('제출이 완벽하게 완료되었습니다! (Resume submitted successfully!)');
                 document.getElementById('resume-form').reset();
                 if (isStaffAuthorized) {
-                    await loadStaffCountryResumeCounts();
+                    try {
+                        await loadStaffCountryResumeCounts();
+                    } catch (refreshErr) {
+                        console.warn('Staff count refresh skipped:', refreshErr);
+                    }
                 }
                 goMainHome();
             } catch (err) {
-                alert('❌ 제출 중 에러 발생: ' + err.message);
-                console.error(err);
+                console.error('Final upload failure:', err);
+                if (err && err.noRetry) {
+                    alert(err.message);
+                } else {
+                    showUploadErrorModal(err && err.message ? err.message : 'Network error', formMeta);
+                }
             } finally {
                 submitBtn.disabled = false;
+                submitBtn.textContent = originalBtnText;
+                if (statusTextEl) {
+                    statusTextEl.textContent = '';
+                    statusTextEl.classList.add('hidden');
+                }
             }
         }
     </script>
